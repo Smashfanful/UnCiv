@@ -1,0 +1,73 @@
+# Jobs to test the code base and build the client and server app
+name: Build and test
+
+on:
+  # Triggers the workflow on any push or pull request
+  push:
+  pull_request:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+
+  # We only need the minimum
+
+  code-checks:
+    name: Check code and run unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-java@v5.7.0
+        with:
+          distribution: 'temurin'
+          java-version: 21
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          # The legacy 'tools' package was pulled from Google's SDK repository; only platform-tools is needed here
+          packages: 'platform-tools'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v6.4.1
+
+      - name: Compile kotlin and build classes
+        run: ./gradlew classes
+
+      - name: Run code checks
+        id: run_checks
+        continue-on-error: true
+        run: |
+          ./gradlew check 2>&1 | tee check_output.log
+          echo "check_exit_code=${PIPESTATUS[0]}" >> $GITHUB_OUTPUT
+
+      - name: Extract test failures
+        if: steps.run_checks.outputs.check_exit_code != '0'
+        id: extract_failures
+        run: |
+          # Extract relevant failure information from check output
+          FAILURE_CONTENT=$(awk '/FAILED|STANDARD_OUT/{p=1} p{print} /^[[:space:]]*$/ && p{p=0}' check_output.log | head -100)
+
+          # Save to file and create GitHub output
+          echo "$FAILURE_CONTENT" > test_failures.txt
+
+      # Posting the comment needs write access, which PR runs from forks don't get.
+      # So we hand the failures over to commentTestFailures.yml, which runs with the base repo's token.
+      - name: Upload test failures
+        if: steps.run_checks.outputs.check_exit_code != '0' && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: test-failures
+          path: test_failures.txt
+          retention-days: 1
+
+      - name: Fail workflow if checks failed
+        if: steps.run_checks.outputs.check_exit_code != '0'
+        run: exit 1
